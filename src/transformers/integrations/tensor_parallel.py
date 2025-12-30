@@ -47,6 +47,9 @@ def initialize_tensor_parallelism(
     Sets up the device mesh and initialized the backend for tensor parallelism.
     This function is called when the model is loaded and the TP plan is set to 'auto'.
     """
+    print("[DEBUG] Enter initialize_tensor_parallelism")
+    print(f"        tp_plan={tp_plan}, tp_size={tp_size}, device_mesh={device_mesh}, device_map={device_map}")
+
     if tp_size is not None and tp_plan is None:
         raise ValueError("tp_plan has to be set when tp_size is passed.")
     if tp_plan is not None and device_map is not None:
@@ -65,6 +68,7 @@ def initialize_tensor_parallelism(
                 rank = int(os.environ["RANK"])
                 local_rank = int(os.environ["LOCAL_RANK"])
                 world_size = int(os.environ["WORLD_SIZE"])
+                print(f"[DEBUG] Detected distributed env: rank={rank}, local_rank={local_rank}, world_size={world_size}")
 
                 backend_map = {"cuda": "nccl", "cpu": "gloo", "xpu": "xccl", "hpu": "hccl"}
                 backend = backend_map.get(device_type)
@@ -72,11 +76,15 @@ def initialize_tensor_parallelism(
                     backend = "ccl"
                 if device_type == "xpu" and not is_torch_greater_or_equal("2.8", accept_dev=True):
                     backend = "ccl"
-
+                print(f"[DEBUG] Initializing process group with backend={backend}")
+                
                 torch.distributed.init_process_group(backend=backend, rank=rank, world_size=world_size)
+                print(f"[DEBUG] Initializing process group with backend={backend}")
+                
                 current_device = getattr(torch, device_type)
                 if device_type != "cpu":
                     current_device.set_device(local_rank)
+                    print(f"[DEBUG] Current device set to local_rank={local_rank}")
 
             except Exception as e:
                 raise OSError(
@@ -89,6 +97,8 @@ def initialize_tensor_parallelism(
             index = current_device.current_device()
             tp_device = torch.device(device_type, index)
             device_map = tp_device
+            print(f"[DEBUG] tp_device={tp_device}, device_map={device_map}")
+            
             # Silence output for non-primary ranks
             if index > 0:
                 import sys
@@ -99,9 +109,13 @@ def initialize_tensor_parallelism(
         else:
             tp_device = torch.device(device_type)
             device_map = device_type or {}
+            print(f"[DEBUG] tp_device={tp_device}, device_map={device_map}")
+
 
         tp_size = tp_size if tp_size is not None else torch.distributed.get_world_size()
         device_mesh = torch.distributed.init_device_mesh(tp_device.type, (tp_size,))
+        print(f"[DEBUG] device_mesh={device_mesh}, tp_size={tp_size}")
+
     else:
         if device_mesh.ndim > 1:
             if "tp" not in device_mesh.mesh_dim_names:
@@ -112,6 +126,9 @@ def initialize_tensor_parallelism(
             device_mesh = device_mesh["tp"]
         tp_size = device_mesh.size()
         device_map = torch.device(f"{device_mesh.device_type}:{int(os.environ['LOCAL_RANK'])}")
+        print(f"[DEBUG] Using provided device_mesh -> device_map={device_map}, tp_size={tp_size}")
+
+    print(f"[DEBUG] Using provided device_mesh -> device_map={device_map}, tp_size={tp_size}")
 
     return device_map, device_mesh, tp_size
 
