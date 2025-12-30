@@ -3781,21 +3781,26 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
         kernel_config = kwargs.pop("kernel_config", None)
         key_mapping = kwargs.pop("key_mapping", None)
 
+        print(f"[DEBUG] distributed_config={distributed_config}, tp_plan={tp_plan}")
         if distributed_config is not None and tp_plan is None:
             tp_plan = "auto"
+            print(f"[DEBUG] tp_plan auto-set to: {tp_plan}")
 
         # Not used anymore -- remove them from the kwargs
         for name in ["mirror", "_fast_init", "low_cpu_mem_usage", "from_tf", "from_flax", "offload_state_dict"]:
             _ = kwargs.pop(name, None)
+        print(f"[DEBUG] kwargs after popping deprecated keys: {kwargs.keys()}")
 
         # For BC on torch_dtype argument
         if torch_dtype is not None:
             dtype = dtype if dtype is not None else torch_dtype
         if dtype is None:
             dtype = "auto"
+        print(f"[DEBUG] Using dtype: {dtype}")
 
         if is_offline_mode() and not local_files_only:
             local_files_only = True
+        print(f"[DEBUG] local_files_only={local_files_only}")
 
         download_kwargs = {
             "cache_dir": cache_dir,
@@ -3807,11 +3812,12 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
             "subfolder": subfolder,
         }
         download_kwargs_with_commit = {**download_kwargs, "commit_hash": commit_hash}
+        print(f"[DEBUG] download_kwargs_with_commit={download_kwargs_with_commit}")
 
         if state_dict is not None and (pretrained_model_name_or_path is not None or gguf_file is not None):
             raise ValueError(
                 "`state_dict` cannot be passed together with a model name or a `gguf_file`. Use one of the two loading strategies."
-            )
+            )        
 
         if device_map == "auto" and int(os.environ.get("WORLD_SIZE", "0")):
             logger.info(
@@ -3824,23 +3830,29 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
             device_map, device_mesh, tp_size = initialize_tensor_parallelism(
                 tp_plan, tp_size=tp_size, device_mesh=device_mesh, device_map=device_map
             )
+            print(f"[DEBUG] Tensor parallel setup -> device_map={device_map}, device_mesh={device_mesh}, tp_size={tp_size}")
 
         if gguf_file is not None and not is_accelerate_available():
             raise ValueError("accelerate is required when loading a GGUF file `pip install accelerate`.")
 
         if adapter_kwargs is None:
             adapter_kwargs = {}
+        print(f"[DEBUG] adapter_kwargs={adapter_kwargs}")
 
         _adapter_model_path, pretrained_model_name_or_path, adapter_kwargs = maybe_load_adapters(
             pretrained_model_name_or_path,
             download_kwargs_with_commit,
             **adapter_kwargs,
         )
+        print(f"[DEBUG] Adapter model path: {_adapter_model_path}, pretrained_model_name_or_path: {pretrained_model_name_or_path}")
+        
         device_map = check_and_set_device_map(device_map)  # warn, error and fix the device map
+        print(f"[DEBUG] Final device_map after check: {device_map}")
 
         user_agent = {"file_type": "model", "framework": "pytorch", "from_auto_class": from_auto_class}
         if from_pipeline is not None:
             user_agent["using_pipeline"] = from_pipeline
+        print(f"[DEBUG] user_agent={user_agent}")
 
         # Load config if we don't provide a configuration
         if not isinstance(config, PreTrainedConfig):
@@ -3857,21 +3869,26 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
             if "gguf_file" in model_kwargs:
                 model_kwargs.pop("gguf_file")
             commit_hash = model_kwargs.pop("_commit_hash", commit_hash)
+            print(f"[DEBUG] Loaded config from path: {config_path}")
         else:
             config = copy.deepcopy(config)
             model_kwargs = kwargs
             commit_hash = getattr(config, "_commit_hash", commit_hash)
+            print(f"[DEBUG] Using provided config: {config}")
 
         download_kwargs_with_commit["commit_hash"] = commit_hash
+        print(f"[DEBUG] commit_hash={commit_hash}")
 
         # Because some composite configs call super().__init__ before instantiating the sub-configs, we need this call
         # to correctly redispatch recursively if the kwarg is provided
         if "attn_implementation" in kwargs:
             config._attn_implementation = kwargs.pop("attn_implementation")
+            print(f"[DEBUG] Attn implementation set to: {config._attn_implementation}")
 
         hf_quantizer, config, device_map = get_hf_quantizer(
             config, quantization_config, device_map, weights_only, user_agent
         )
+        print(f"[DEBUG] HF Quantizer={hf_quantizer}, device_map after quantizer check={device_map}")
 
         if gguf_file:
             if hf_quantizer is not None:
@@ -3887,6 +3904,7 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
                 )
 
         if kernel_config is not None and not use_kernels:
+            print("[DEBUG] Kernel config provided, setting use_kernels=True automatically")
             logger.warning_once(
                 "A kernel_config was provided but use_kernels is False; setting use_kernels=True automatically. To suppress this warning, explicitly set use_kernels to True."
             )
@@ -3902,11 +3920,13 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
             is_remote_code=cls._auto_class is not None,
             transformers_explicit_filename=getattr(config, "transformers_weights", None),
         )
+        print(f"[DEBUG] checkpoint_files={checkpoint_files}, sharded_metadata={sharded_metadata}")
 
         is_quantized = hf_quantizer is not None
 
         if gguf_file:
             from .modeling_gguf_pytorch_utils import load_gguf_checkpoint
+            print("[DEBUG] Loading GGUF file using dummy model on meta device")
 
             # we need a dummy model to get the state_dict - for this reason, we keep the state_dict as if it was
             # passed directly as a kwarg from now on
@@ -3915,20 +3935,27 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
             state_dict = load_gguf_checkpoint(checkpoint_files[0], return_tensors=True, model_to_load=dummy_model)[
                 "tensors"
             ]
+            print(f"[DEBUG] GGUF state_dict keys: {list(state_dict.keys())[:10]}... (truncated)")
 
         # Find the correct dtype based on current state
         config, dtype = _get_dtype(
             dtype, checkpoint_files, config, sharded_metadata, state_dict, weights_only, hf_quantizer
         )
+        print(f"[DEBUG] dtype after _get_dtype: {dtype}")
+
 
         config.name_or_path = pretrained_model_name_or_path
         model_init_context = cls.get_init_context(dtype, is_quantized, _is_ds_init_called)
         config = copy.deepcopy(config)  # We do not want to modify the config inplace in from_pretrained.
+        print(f"[DEBUG] Initializing model with config: {config}, dtype={dtype}, is_quantized={is_quantized}")
         with ContextManagers(model_init_context):
             # Let's make sure we don't run the init function of buffer modules
             model = cls(config, *model_args, **model_kwargs)
+            print(f"[DEBUG] Model initialized: {model.__class__.__name__}")
+
 
             if hf_quantizer is not None:  # replace module with quantized modules (does not touch weights)
+                print("[DEBUG] Applying HF quantizer preprocess_model")
                 hf_quantizer.preprocess_model(
                     model=model,
                     dtype=dtype,
@@ -3939,14 +3966,18 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
 
         # Obtain the weight conversion mapping for this model if any are registered
         weight_conversions = get_model_conversion_mapping(model, key_mapping, hf_quantizer)
+        print(f"[DEBUG] weight_conversions={weight_conversions}")
 
         if _torch_distributed_available and device_mesh is not None:  # add hooks to nn.Modules: no weights
             model = distribute_model(model, tp_plan, distributed_config, device_mesh, tp_size)
+            print(f"[DEBUG] Model distributed across device_mesh={device_mesh}")
 
         # Prepare the full device map
         if device_map is not None:
             device_map = _get_device_map(model, device_map, max_memory, hf_quantizer)
+            print(f"[DEBUG] Final device_map={device_map}")
 
+        print("[DEBUG] Loading pretrained weights...")
         # Finalize model weight initialization
         model, missing_keys, unexpected_keys, mismatched_keys, offload_index, error_msgs = cls._load_pretrained_model(
             model,
@@ -3963,9 +3994,12 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
             weights_only=weights_only,
             weight_mapping=weight_conversions,
         )
+        print(f"[DEBUG] Weights loaded. missing_keys={missing_keys}, unexpected_keys={unexpected_keys}, mismatched_keys={mismatched_keys}")
+
 
         model.eval()  # Set model in evaluation mode to deactivate Dropout modules by default
         model.set_use_kernels(use_kernels, kernel_config)
+        print(f"[DEBUG] model.eval() done, use_kernels={use_kernels}")
 
         # If it is a model with generation capabilities, attempt to load generation files (generation config,
         # custom generate function)
@@ -3979,16 +4013,19 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
                 trust_remote_code=trust_remote_code,
                 **kwargs,
             )
+            print("[DEBUG] Generation function adjusted")
 
         # If the device_map has more than 1 device: dispatch model with hooks on all devices
         if device_map is not None and len(set(device_map.values())) > 1:
             accelerate_dispatch(model, hf_quantizer, device_map, offload_folder, offload_index, offload_buffers)
+            print("[DEBUG] accelerate_dispatch completed for multi-device setup")
 
         if hf_quantizer is not None:
             model.hf_quantizer = hf_quantizer
             hf_quantizer.postprocess_model(
                 model
             )  # usually a no-op but sometimes needed, e.g to remove the quant config when dequantizing
+            print("[DEBUG] HF quantizer postprocess_model completed")
 
         if _adapter_model_path is not None:
             adapter_kwargs["key_mapping"] = key_mapping
@@ -3998,6 +4035,7 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
                 token=token,
                 adapter_kwargs=adapter_kwargs,
             )
+            print(f"[DEBUG] Adapter loaded from {_adapter_model_path}")
 
         if output_loading_info:
             loading_info = {
@@ -4006,7 +4044,9 @@ class PreTrainedModel(nn.Module, EmbeddingAccessMixin, ModuleUtilsMixin, PushToH
                 "mismatched_keys": mismatched_keys,
                 "error_msgs": error_msgs,
             }
+            print(f"[DEBUG] Output loading_info: {loading_info}")
             return model, loading_info
+        print("[DEBUG] from_pretrained finished.")
         return model
 
     @classmethod
